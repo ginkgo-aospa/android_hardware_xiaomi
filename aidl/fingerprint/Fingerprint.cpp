@@ -13,6 +13,7 @@
 
 #include <android-base/logging.h>
 #include <android-base/strings.h>
+#include <unistd.h>
 
 namespace aidl::android::hardware::biometrics::fingerprint {
 
@@ -39,39 +40,22 @@ static const fingerprint_hal_t kModules[] = {
 static const uint16_t kVersion = HARDWARE_MODULE_API_VERSION(2, 1);
 static Fingerprint* sInstance;
 
-Fingerprint::Fingerprint(std::shared_ptr<FingerprintConfig> config) : mConfig(std::move(config)) {
+Fingerprint::Fingerprint(std::shared_ptr<FingerprintConfig> config)
+    : mConfig(std::move(config)),
+      mDevice(nullptr),
+      mUdfpsHandlerFactory(nullptr),
+      mUdfpsHandler(nullptr) {
     sInstance = this;  // keep track of the most recent instance
 
-    if (mDevice) {
-        ALOGI("fingerprint HAL already opened");
-    } else {
-        for (auto& [module] : kModules) {
-            std::string class_name;
-            std::string class_module_id;
-
-            auto parts = ::android::base::Split(module, ":");
-
-            if (parts.size() == 2) {
-                class_name = parts[0];
-                class_module_id = parts[1];
-            } else {
-                class_name = module;
-                class_module_id = FINGERPRINT_HARDWARE_MODULE_ID;
-            }
-
-            mDevice = openFingerprintHal(class_name.c_str(), class_module_id.c_str());
-            if (!mDevice) {
-                ALOGE("Can't open HAL module, class: %s, module_id: %s", class_name.c_str(),
-                      class_module_id.c_str());
-                continue;
-            }
-            ALOGI("Opened fingerprint HAL, class: %s, module_id: %s", class_name.c_str(),
-                  class_module_id.c_str());
-            break;
+    // Retry briefly in case QSEECOM/TZ or sysfs nodes are still coming up at boot.
+    for (int attempt = 0; attempt < 5 && !mDevice; ++attempt) {
+        if (attempt > 0) {
+            usleep(200000);
         }
-        if (!mDevice) {
-            ALOGE("Can't open any fingerprint HAL module");
-        }
+        openHalModules();
+    }
+    if (!mDevice) {
+        ALOGE("Can't open any fingerprint HAL module");
     }
 
     std::string sensorTypeProp = mConfig->get<std::string>("type");
@@ -121,6 +105,36 @@ Fingerprint::~Fingerprint() {
         return;
     }
     mDevice = nullptr;
+}
+
+void Fingerprint::openHalModules() {
+    if (mDevice) {
+        return;
+    }
+    for (auto& [module] : kModules) {
+        std::string class_name;
+        std::string class_module_id;
+
+        auto parts = ::android::base::Split(module, ":");
+
+        if (parts.size() == 2) {
+            class_name = parts[0];
+            class_module_id = parts[1];
+        } else {
+            class_name = module;
+            class_module_id = FINGERPRINT_HARDWARE_MODULE_ID;
+        }
+
+        mDevice = openFingerprintHal(class_name.c_str(), class_module_id.c_str());
+        if (!mDevice) {
+            ALOGE("Can't open HAL module, class: %s, module_id: %s", class_name.c_str(),
+                  class_module_id.c_str());
+            continue;
+        }
+        ALOGI("Opened fingerprint HAL, class: %s, module_id: %s", class_name.c_str(),
+              class_module_id.c_str());
+        break;
+    }
 }
 
 fingerprint_device_t* Fingerprint::openFingerprintHal(const char* class_name,
@@ -236,6 +250,17 @@ ndk::ScopedAStatus Fingerprint::createSession(int32_t /*sensorId*/, int32_t user
                                               const std::shared_ptr<ISessionCallback>& cb,
                                               std::shared_ptr<ISession>* out) {
     CHECK(mSession == nullptr || mSession->isClosed()) << "Open session already exists!";
+
+    if (!mDevice) {
+        openHalModules();
+        if (mDevice && mUdfpsHandler) {
+            mUdfpsHandler->init(mDevice);
+        }
+    }
+    if (!mDevice) {
+        ALOGE("createSession: fingerprint HAL device is not initialized");
+        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
+    }
 
     mSession = SharedRefBase::make<Session>(mDevice, mUdfpsHandler, userId, cb, mLockoutTracker);
     *out = mSession;

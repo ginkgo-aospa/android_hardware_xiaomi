@@ -31,10 +31,16 @@ Session::Session(fingerprint_device_t* device, UdfpsHandler* udfpsHandler, int u
     mDeathRecipient = AIBinder_DeathRecipient_new(onClientDeath);
 
     auto path = std::format("/data/vendor_de/{}/fpdata/", userId);
-    mDevice->set_active_group(mDevice, mUserId, path.c_str());
+    if (mDevice) {
+        mDevice->set_active_group(mDevice, mUserId, path.c_str());
+    }
 }
 
 ndk::ScopedAStatus Session::generateChallenge() {
+    if (!mDevice) {
+        mCb->onError(Error::UNABLE_TO_PROCESS, 0 /* vendorCode */);
+        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
+    }
     uint64_t challenge = mDevice->pre_enroll(mDevice);
     ALOGI("generateChallenge: %ld", challenge);
     mCb->onChallengeGenerated(challenge);
@@ -43,6 +49,9 @@ ndk::ScopedAStatus Session::generateChallenge() {
 }
 
 ndk::ScopedAStatus Session::revokeChallenge(int64_t challenge) {
+    if (!mDevice) {
+        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
+    }
     ALOGI("revokeChallenge: %ld", challenge);
     mDevice->post_enroll(mDevice);
     mCb->onChallengeRevoked(challenge);
@@ -52,6 +61,11 @@ ndk::ScopedAStatus Session::revokeChallenge(int64_t challenge) {
 
 ndk::ScopedAStatus Session::enroll(const HardwareAuthToken& hat,
                                    std::shared_ptr<ICancellationSignal>* out) {
+    if (!mDevice) {
+        mCb->onError(Error::UNABLE_TO_PROCESS, 0 /* vendorCode */);
+        *out = SharedRefBase::make<CancellationSignal>(this);
+        return ndk::ScopedAStatus::ok();
+    }
     hw_auth_token_t authToken;
     translate(hat, authToken);
     int error = mDevice->enroll(mDevice, &authToken, mUserId, 60);
@@ -66,6 +80,11 @@ ndk::ScopedAStatus Session::enroll(const HardwareAuthToken& hat,
 
 ndk::ScopedAStatus Session::authenticate(int64_t operationId,
                                          std::shared_ptr<ICancellationSignal>* out) {
+    if (!mDevice) {
+        mCb->onError(Error::UNABLE_TO_PROCESS, 0 /* vendorCode */);
+        *out = SharedRefBase::make<CancellationSignal>(this);
+        return ndk::ScopedAStatus::ok();
+    }
     checkSensorLockout();
     int error = mDevice->authenticate(mDevice, operationId, mUserId);
     if (error) {
@@ -86,6 +105,9 @@ ndk::ScopedAStatus Session::detectInteraction(std::shared_ptr<ICancellationSigna
 }
 
 ndk::ScopedAStatus Session::enumerateEnrollments() {
+    if (!mDevice) {
+        return ndk::ScopedAStatus::ok();
+    }
     int error = mDevice->enumerate(mDevice);
     if (error) {
         ALOGE("enumerate failed: %d", error);
@@ -96,6 +118,9 @@ ndk::ScopedAStatus Session::enumerateEnrollments() {
 
 ndk::ScopedAStatus Session::removeEnrollments(const std::vector<int32_t>& enrollmentIds) {
     ALOGI("removeEnrollments, size: %zu", enrollmentIds.size());
+    if (!mDevice) {
+        return ndk::ScopedAStatus::ok();
+    }
 
     for (int32_t fid : enrollmentIds) {
         int error = mDevice->remove(mDevice, mUserId, fid);
@@ -107,14 +132,14 @@ ndk::ScopedAStatus Session::removeEnrollments(const std::vector<int32_t>& enroll
 }
 
 ndk::ScopedAStatus Session::getAuthenticatorId() {
-    uint64_t auth_id = mDevice->get_authenticator_id(mDevice);
+    uint64_t auth_id = mDevice ? mDevice->get_authenticator_id(mDevice) : 0;
     ALOGI("getAuthenticatorId: %ld", auth_id);
     mCb->onAuthenticatorIdRetrieved(auth_id);
     return ndk::ScopedAStatus::ok();
 }
 
 ndk::ScopedAStatus Session::invalidateAuthenticatorId() {
-    uint64_t auth_id = mDevice->get_authenticator_id(mDevice);
+    uint64_t auth_id = mDevice ? mDevice->get_authenticator_id(mDevice) : 0;
     ALOGI("invalidateAuthenticatorId: %ld", auth_id);
     mCb->onAuthenticatorIdInvalidated(auth_id);
     return ndk::ScopedAStatus::ok();
@@ -192,7 +217,7 @@ ndk::ScopedAStatus Session::cancel() {
         mUdfpsHandler->cancel();
     }
 
-    int ret = mDevice->cancel(mDevice);
+    int ret = mDevice ? mDevice->cancel(mDevice) : 0;
 
     if (ret == 0) {
         mCb->onError(Error::CANCELED, 0 /* vendorCode */);
