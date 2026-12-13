@@ -111,6 +111,7 @@ void Fingerprint::openHalModules() {
     if (mDevice) {
         return;
     }
+    const std::string fpSensor = ::android::base::GetProperty("ro.boot.fpsensor", "");
     for (auto& [module] : kModules) {
         std::string class_name;
         std::string class_module_id;
@@ -123,6 +124,11 @@ void Fingerprint::openHalModules() {
         } else {
             class_name = module;
             class_module_id = FINGERPRINT_HARDWARE_MODULE_ID;
+        }
+
+        if (!fpSensor.empty() && class_name != fpSensor &&
+            class_name.rfind(fpSensor + "_", 0) != 0) {
+            continue;
         }
 
         mDevice = openFingerprintHal(class_name.c_str(), class_module_id.c_str());
