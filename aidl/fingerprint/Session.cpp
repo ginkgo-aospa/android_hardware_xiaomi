@@ -39,7 +39,7 @@ Session::Session(fingerprint_device_t* device, UdfpsHandler* udfpsHandler, int u
 ndk::ScopedAStatus Session::generateChallenge() {
     if (!mDevice) {
         mCb->onError(Error::UNABLE_TO_PROCESS, 0 /* vendorCode */);
-        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
+        return ndk::ScopedAStatus::ok();
     }
     uint64_t challenge = mDevice->pre_enroll(mDevice);
     ALOGI("generateChallenge: %ld", challenge);
@@ -50,7 +50,8 @@ ndk::ScopedAStatus Session::generateChallenge() {
 
 ndk::ScopedAStatus Session::revokeChallenge(int64_t challenge) {
     if (!mDevice) {
-        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
+        mCb->onChallengeRevoked(challenge);
+        return ndk::ScopedAStatus::ok();
     }
     ALOGI("revokeChallenge: %ld", challenge);
     mDevice->post_enroll(mDevice);

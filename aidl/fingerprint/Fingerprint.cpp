@@ -15,6 +15,8 @@
 #include <android-base/strings.h>
 #include <unistd.h>
 
+using ::android::base::SetProperty;
+
 namespace aidl::android::hardware::biometrics::fingerprint {
 
 namespace {
@@ -56,6 +58,7 @@ Fingerprint::Fingerprint(std::shared_ptr<FingerprintConfig> config)
     }
     if (!mDevice) {
         ALOGE("Can't open any fingerprint HAL module");
+        SetProperty("persist.vendor.sys.fp.vendor", "none");
     }
 
     std::string sensorTypeProp = mConfig->get<std::string>("type");
@@ -111,7 +114,6 @@ void Fingerprint::openHalModules() {
     if (mDevice) {
         return;
     }
-    const std::string fpSensor = ::android::base::GetProperty("ro.boot.fpsensor", "");
     for (auto& [module] : kModules) {
         std::string class_name;
         std::string class_module_id;
@@ -126,11 +128,6 @@ void Fingerprint::openHalModules() {
             class_module_id = FINGERPRINT_HARDWARE_MODULE_ID;
         }
 
-        if (!fpSensor.empty() && class_name != fpSensor &&
-            class_name.rfind(fpSensor + "_", 0) != 0) {
-            continue;
-        }
-
         mDevice = openFingerprintHal(class_name.c_str(), class_module_id.c_str());
         if (!mDevice) {
             ALOGE("Can't open HAL module, class: %s, module_id: %s", class_name.c_str(),
@@ -139,6 +136,7 @@ void Fingerprint::openHalModules() {
         }
         ALOGI("Opened fingerprint HAL, class: %s, module_id: %s", class_name.c_str(),
               class_module_id.c_str());
+        SetProperty("persist.vendor.sys.fp.vendor", class_name);
         break;
     }
 }
